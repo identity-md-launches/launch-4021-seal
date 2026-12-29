@@ -1,0 +1,25 @@
+[profile.default]
+src = "src"
+test = "test"
+out = "out"
+cache_path = "cache"
+libs = ["lib"]
+solc = "0.8.26"
+evm_version = "cancun"
+optimizer = true
+optimizer_runs = 800
+bytecode_hash = "none"
+
+[fuzz]
+runs = 256
+
+[fmt]
+line_length = 120
+
+[lint]
+lint_on_build = false
+
+[invariant]
+runs = 24
+depth = 60
+fail_on_revert = false
