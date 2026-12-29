@@ -1,0 +1,30 @@
+{
+  "kind": "univ4_hook",
+  "hook": {
+    "contract": "SealFeeHook",
+    "constructorArgs": [
+      "$poolManager",
+      "0xd34a99bc0f67ae1bbd63c660e6d0b0dd03e263b7"
+    ],
+    "permissions": [
+      "beforeInitialize",
+      "beforeSwap",
+      "afterSwap",
+      "beforeSwapReturnDelta",
+      "afterSwapReturnDelta"
+    ]
+  },
+  "token": {
+    "contract": "Seal",
+    "name": "Seal",
+    "symbol": "SEAL",
+    "decimals": 18
+  },
+  "pool": {
+    "pairedCurrency": "0xd34a99bc0f67ae1bbd63c660e6d0b0dd03e263b7",
+    "fee": 12500,
+    "tickSpacing": 60,
+    "initialPrice": "79228162514264337593543950336"
+  },
+  "notes": "SealFeeHook binds to the first IMD pool initialized with it and reads the SEAL address from the pool key. The fixed hook fee is 3% of the gross IMD paid on buys or received from the pool on sells, rounded down. The pool charges a separate 1.25% LP fee. The hook holds fees as ERC-6909 claims on the PoolManager. Anyone can call claim() to redeem them in IMD exclusively to 0xfa04f15c8c5b9c8d6b80c968dc0523365c623db3. Swaps require no hookData or setup. Adding or removing liquidity incurs no hook fee. Seal is a standard ERC-20 with no transfer tax."
+}
