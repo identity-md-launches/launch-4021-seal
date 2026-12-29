@@ -1,0 +1,4 @@
+These offline fixtures come from the [Uniswap Universal Router 2.0.0 release package](https://registry.npmjs.org/@uniswap/universal-router/-/universal-router-2.0.0.tgz), which contains the corresponding sources and build artifacts. The package SHA-512 is `e95db592e7f9e3b844d602df2d0f3d82fe350cc48963565929eaff93b0816a034f274a039d4ca67bea903ed7685a49f252048a77533ab039bf5a9a1c8d598f94`.
+
+- `UniversalRouterV2Bytecode.sol` embeds the creation bytes from `package/out/UniversalRouter.sol/UniversalRouter.json`, field `bytecode.object`. The test deploys this contract with the local v4 PoolManager and Permit2. The release identifies the Ethereum router used in the project README as UniversalRouterV2 in `package/deploy-addresses/mainnet.json`.
+- `DeployPermit2.sol` is the release's `package/lib/permit2/test/utils/DeployPermit2.sol`. It installs the Permit2 runtime at its canonical address in the test EVM. Tests use the ERC-20 and Permit2 allowance path.

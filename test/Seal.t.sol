@@ -53,6 +53,23 @@ contract SealTest is Test {
         seal.transferFrom(address(this), alice, 1);
     }
 
+    function test_failedTransferFromPreservesAllowanceUntilTheHolderIsFunded() public {
+        vm.prank(alice);
+        seal.approve(bob, 10 ether);
+        vm.expectRevert(abi.encodeWithSelector(IERC20Errors.ERC20InsufficientBalance.selector, alice, 0, 10 ether));
+        vm.prank(bob);
+        seal.transferFrom(alice, bob, 10 ether);
+        assertEq(seal.allowance(alice, bob), 10 ether);
+        assertEq(seal.balanceOf(bob), 0);
+
+        seal.transfer(alice, 10 ether);
+        vm.prank(bob);
+        assertTrue(seal.transferFrom(alice, bob, 10 ether));
+        assertEq(seal.allowance(alice, bob), 0);
+        assertEq(seal.balanceOf(alice), 0);
+        assertEq(seal.balanceOf(bob), 10 ether);
+    }
+
     /// @dev No mint, burn, owner, pause, blocklist or upgrade entry point exists on the token.
     function test_noPrivilegedEntryPointExists() public {
         string[12] memory signatures = [

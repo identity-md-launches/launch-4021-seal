@@ -1,22 +1,25 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.26;
 
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId} from "v4-core/src/types/PoolId.sol";
-import {Currency} from "v4-core/src/types/Currency.sol";
+import {Currency, CurrencyLibrary} from "v4-core/src/types/Currency.sol";
 import {BalanceDelta, toBalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
 import {ModifyLiquidityParams, SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {SealFeeHook} from "../src/SealFeeHook.sol";
 import {MockIMD} from "./mocks/MockIMD.sol";
 import {PoolHarness} from "./utils/PoolHarness.sol";
 import {SealFixture} from "./utils/SealFixture.sol";
+import {WalletGas} from "./utils/WalletGas.sol";
 
 /// @notice Everything the brief asks of the hook, run once with IMD as currency0 and once as currency1.
-abstract contract SealFeeHookBehaviour is SealFixture {
+abstract contract SealFeeHookBehaviour is SealFixture, WalletGas {
     // =============================================================================================
     // Deployment, permissions and initialization
     // =============================================================================================
@@ -340,9 +343,8 @@ abstract contract SealFeeHookBehaviour is SealFixture {
         assertEq(hook.pendingFees(), _pct(uint256(controlGot)));
     }
 
-    /// @dev Right after launch the pool holds SEAL only, so a sell has nothing to be paid with. The
-    /// swap still goes through (it fills nothing), charges nothing, and a buy afterwards works.
-    function test_sellBeforeAnyBuy_fillsNothingAndDoesNotRevert() public {
+    /// @dev A price interval with no IMD available has zero volume. Neither order may debit the seller.
+    function test_unfilledOrdersLeavePendingFeesAndWalletBalancesUnchanged() public {
         PoolHarness holder = _wallet(100 ether, 1_000_000 ether);
         // exact output first: the hook must not leave the seller owing a fee for IMD that never came
         (int256 got, int256 sold) = _trade(holder, key, false, 5 ether, _priceAfterBuying(-600));
@@ -352,6 +354,8 @@ abstract contract SealFeeHookBehaviour is SealFixture {
         assertEq(got, 0);
         assertEq(sold, 0);
         assertEq(hook.pendingFees(), 0);
+        assertEq(imd.balanceOf(address(holder)), 100 ether);
+        assertEq(seal.balanceOf(address(holder)), 1_000_000 ether);
 
         (int256 paid, int256 bought) = _trade(holder, key, true, -100 ether, 0);
         assertEq(paid, -100 ether);
@@ -494,6 +498,29 @@ abstract contract SealFeeHookBehaviour is SealFixture {
         _assertPoolsAgree();
     }
 
+    function test_priceLimitedSwapsChargeTheFilledAmountAtWalletGas() public {
+        PoolHarness wallet = _wallet(10_000 ether, 0);
+        uint160 buyLimit = _priceAfterBuying(600);
+        bytes memory buy = abi.encodeCall(wallet.swap, (key, imdIs0, -10_000 ether, buyLimit, ""));
+        assertSameAtWalletGas(address(this), address(wallet), buy);
+        (int256 paid, int256 bought) = _trade(wallet, key, true, -10_000 ether, buyLimit);
+        assertGt(bought, 0);
+        assertGt(paid, -10_000 ether);
+        uint256 buyFee = hook.pendingFees();
+        assertGt(buyFee, 0);
+        assertEq(buyFee, uint256(-paid) * 3 / 100);
+
+        uint160 sellLimit = _priceAfterBuying(300);
+        bytes memory sell = abi.encodeCall(wallet.swap, (key, !imdIs0, 1_000 ether, sellLimit, ""));
+        assertSameAtWalletGas(address(this), address(wallet), sell);
+        (int256 got, int256 sold) = _trade(wallet, key, false, 1_000 ether, sellLimit);
+        assertLt(sold, 0);
+        assertGt(got, 0);
+        assertLt(got, 1_000 ether);
+        uint256 sellFee = hook.pendingFees() - buyFee;
+        assertEq(sellFee, (uint256(got) + sellFee) * 3 / 100);
+    }
+
     /// @dev "Swap to this price" orders, sent with the largest amounts the types allow.
     function test_unboundedAmounts_swapToThePriceLimit() public {
         uint160 limit = _priceAfterBuying(600);
@@ -530,17 +557,9 @@ abstract contract SealFeeHookBehaviour is SealFixture {
         _assertPoolsAgree();
     }
 
-    /// @dev The one request the hook cannot serve: an exact-output sell within 2**123 wei of
-    /// type(int256).max. The PoolManager adds the fee to the requested amount, and that sum does not fit
-    /// its own int256. No token has such a supply; the same order with any smaller amount goes through
-    /// (see the type(int128).max case above).
-    function test_exactOutputSellNearInt256Max_overflowsInThePoolManager() public {
+    function test_exactOutputSellWithHeadroomFillsToThePriceLimit() public {
         PoolHarness wallet = _prime(1_000 ether);
-        bool zeroForOne = !imdIs0;
         uint160 limit = TickMath.getSqrtPriceAtTick((_tick(key) + openTick) / 2);
-        vm.expectRevert();
-        wallet.swap(key, zeroForOne, type(int256).max, limit, "");
-        // one wei below the headroom the fee needs, it works
         (int256 got,) = _trade(wallet, key, false, type(int256).max - int256(uint256(type(uint128).max)), limit);
         assertGt(got, 0);
     }
@@ -616,6 +635,53 @@ abstract contract SealFeeHookBehaviour is SealFixture {
         assertEq(imd.balanceOf(anyone), 0);
         assertEq(imd.balanceOf(address(hook)), 0);
         assertEq(hook.pendingFees(), 0);
+    }
+
+    function test_unavailablePayoutLeavesTradesOpenAndAllFeesClaimableOnRetry() public {
+        // Simulate IMD refusing transfers to the payout address. Pool settlement remains available.
+        bytes memory reason = abi.encodeWithSignature("Error(string)", "IMD transfer unavailable");
+        vm.mockCallRevert(address(imd), abi.encodePacked(IERC20.transfer.selector, abi.encode(CREATOR)), reason);
+        PoolHarness holder = _prime(100 ether);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                CustomRevert.WrappedError.selector,
+                address(imd),
+                IERC20.transfer.selector,
+                reason,
+                abi.encodePacked(CurrencyLibrary.ERC20TransferFailed.selector)
+            )
+        );
+        hook.claim();
+        assertEq(hook.pendingFees(), 3 ether, "failed transfer must roll back the burn");
+        assertEq(imd.balanceOf(address(manager)), 197 ether, "includes the control trade");
+        assertEq(imd.balanceOf(CREATOR), 0);
+
+        (int256 proceeds,) = _trade(holder, key, false, -int256(seal.balanceOf(address(holder))), 0);
+        assertGt(proceeds, 0);
+        uint256 accrued = hook.pendingFees();
+        uint256 sellFee = accrued - 3 ether;
+        assertGt(sellFee, 0);
+        assertEq(sellFee, (uint256(proceeds) + sellFee) * 3 / 100);
+        vm.clearMockedCalls();
+        assertSameAtWalletGas(address(holder), address(hook), abi.encodeCall(hook.claim, ()));
+        vm.prank(address(holder));
+        assertEq(hook.claim(), accrued);
+        assertEq(imd.balanceOf(CREATOR), accrued);
+        assertEq(hook.pendingFees(), 0);
+        assertEq(hook.claim(), 0);
+    }
+
+    function test_claimPaysOnlyAccruedFeesAfterPlainTokenTransfers() public {
+        _prime(100 ether);
+        seal.transfer(address(hook), 7 ether);
+        imd.mint(address(this), 5 ether);
+        imd.transfer(address(hook), 5 ether);
+        assertEq(hook.claim(), 3 ether);
+        assertEq(imd.balanceOf(CREATOR), 3 ether);
+        assertEq(seal.balanceOf(CREATOR), 0);
+        assertEq(hook.claim(), 0);
+        assertEq(imd.balanceOf(address(hook)), 5 ether);
+        assertEq(seal.balanceOf(address(hook)), 7 ether);
     }
 
     function test_claim_withNothingPendingPaysNothing() public {

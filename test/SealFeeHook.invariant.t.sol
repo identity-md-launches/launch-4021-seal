@@ -26,6 +26,7 @@ contract SealHandler is Test {
     PoolKey internal control;
 
     uint256 public expectedFees;
+    uint256 public expectedClaimed;
     uint256 public violations;
     uint256 public trades;
 
@@ -87,16 +88,19 @@ contract SealHandler is Test {
         (int256 controlGot, int256 controlSold) = _trade(controlWallet, control, false, int256(want + fee), limit);
         uint256 available = uint256(controlGot);
         if (available < want + fee && available * 300 / 10_000 < fee) fee = available * 300 / 10_000;
-        // A rounding corner where the hooked pool stops one wei short of the control: skipped, because
-        // the two pools would no longer be comparable. testFuzz_sellExactOutput covers it.
-        require(available <= want + fee, "pools would diverge");
 
         (int256 got, int256 sold) = _trade(wallet, key, false, int256(want), limit);
         _record(fee, got == int256(available - fee) && sold == controlSold);
     }
 
-    function claim() external {
-        hook.claim();
+    function claim(address caller) external {
+        vm.prank(caller);
+        try hook.claim() returns (uint256 payout) {
+            if (payout != expectedFees - expectedClaimed) violations++;
+            expectedClaimed = expectedFees;
+        } catch {
+            violations++;
+        }
     }
 
     function _record(uint256 fee, bool asExpected) private {
@@ -120,7 +124,19 @@ contract SealHandler is Test {
         private
         returns (int256 imdDelta, int256 sealDelta)
     {
-        BalanceDelta delta = from.swap(pool, buy == imdIs0, amount, limit, "");
+        BalanceDelta delta;
+        if (from == controlWallet) {
+            // An infeasible control trade (for example a limit already reached) has no fill to compare.
+            delta = from.swap(pool, buy == imdIs0, amount, limit, "");
+        } else {
+            // The control trade filled. Surface an unexpected hook revert even when fail_on_revert is false.
+            try from.swap(pool, buy == imdIs0, amount, limit, "") returns (BalanceDelta fill) {
+                delta = fill;
+            } catch {
+                violations++;
+                return (0, 0);
+            }
+        }
         (imdDelta, sealDelta) = imdIs0
             ? (int256(delta.amount0()), int256(delta.amount1()))
             : (int256(delta.amount1()), int256(delta.amount0()));
@@ -145,7 +161,8 @@ abstract contract SealFeeHookInvariants is SealFixture {
     /// @dev Every fee ever charged is either still pending or already with the creator: none is lost,
     /// none is created, none goes anywhere else.
     function invariant_feesAreEitherPendingOrWithTheCreator() public view {
-        assertEq(hook.pendingFees() + imd.balanceOf(CREATOR), handler.expectedFees());
+        assertEq(imd.balanceOf(CREATOR), handler.expectedClaimed());
+        assertEq(hook.pendingFees(), handler.expectedFees() - handler.expectedClaimed());
     }
 
     /// @dev The hook never holds a token and never holds a SEAL claim; its IMD claims are backed.
